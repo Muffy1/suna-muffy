@@ -1,27 +1,85 @@
 import os
 import logging
+import smtplib
+import ssl
+from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Optional
-import mailtrap as mt
 from core.utils.config import config
 
 logger = logging.getLogger(__name__)
 
 class EmailService:
+    """Sends transactional email over plain SMTP (free: any mail server, a
+    Gmail/Outlook account, or a local Mailpit) or the paid Mailtrap API.
+
+    SMTP is used when SMTP_HOST is set; otherwise Mailtrap when
+    MAILTRAP_API_TOKEN is set; otherwise email is disabled.
+    """
+
     def __init__(self):
         self.api_token = os.getenv('MAILTRAP_API_TOKEN')
-        self.sender_email = os.getenv('MAILTRAP_SENDER_EMAIL', 'hey@kortix.com')
-        self.sender_name = os.getenv('MAILTRAP_SENDER_NAME', 'Kortix Team')
-        self.hello_email = 'hello@kortix.com'
-        
-        if not self.api_token:
-            logger.warning("MAILTRAP_API_TOKEN not found in environment variables")
-            self.client = None
-        else:
+        self.smtp_host = os.getenv('SMTP_HOST')
+        self.smtp_port = int(os.getenv('SMTP_PORT', '587'))
+        self.smtp_username = os.getenv('SMTP_USERNAME')
+        self.smtp_password = os.getenv('SMTP_PASSWORD')
+        # "starttls" (port 587, default), "ssl" (port 465) or "none" (e.g. local Mailpit)
+        self.smtp_security = os.getenv('SMTP_SECURITY', 'starttls').lower()
+        self.sender_email = os.getenv('EMAIL_SENDER_ADDRESS') or os.getenv('MAILTRAP_SENDER_EMAIL', 'hey@kortix.com')
+        self.sender_name = os.getenv('EMAIL_SENDER_NAME') or os.getenv('MAILTRAP_SENDER_NAME', 'Kortix Team')
+        self.hello_email = os.getenv('EMAIL_HELLO_ADDRESS') or ('hello@kortix.com' if not self.smtp_host else self.sender_email)
+
+        self.client = None
+        if self.smtp_host:
+            self.backend = "smtp"
+        elif self.api_token:
+            import mailtrap as mt  # paid API; only imported when used
+            self._mt = mt
             self.client = mt.MailtrapClient(token=self.api_token)
+            self.backend = "mailtrap"
+        else:
+            self.backend = None
+            logger.warning("Email disabled: set SMTP_HOST (free) or MAILTRAP_API_TOKEN")
+
+    @property
+    def enabled(self) -> bool:
+        return self.backend is not None
+
+    def _deliver(self, sender_email: str, sender_name: str, to_email: str, to_name: str,
+                 subject: str, text: str, html: str, category: str):
+        if self.backend == "smtp":
+            msg = EmailMessage()
+            msg["From"] = formataddr((sender_name, sender_email))
+            msg["To"] = formataddr((to_name, to_email))
+            msg["Subject"] = subject
+            msg.set_content(text)
+            msg.add_alternative(html, subtype="html")
+            if self.smtp_security == "ssl":
+                server = smtplib.SMTP_SSL(self.smtp_host, self.smtp_port, timeout=30,
+                                          context=ssl.create_default_context())
+            else:
+                server = smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=30)
+            with server:
+                if self.smtp_security == "starttls":
+                    server.starttls(context=ssl.create_default_context())
+                if self.smtp_username:
+                    server.login(self.smtp_username, self.smtp_password or "")
+                server.send_message(msg)
+            return "sent via SMTP"
+        mt = self._mt
+        mail = mt.Mail(
+            sender=mt.Address(email=sender_email, name=sender_name),
+            to=[mt.Address(email=to_email, name=to_name)],
+            subject=subject,
+            text=text,
+            html=html,
+            category=category,
+        )
+        return self.client.send(mail)
     
     def send_welcome_email(self, user_email: str, user_name: Optional[str] = None) -> bool:
-        if not self.client:
-            logger.error("Cannot send email: MAILTRAP_API_TOKEN not configured")
+        if not self.enabled:
+            logger.error("Cannot send email: set SMTP_HOST or MAILTRAP_API_TOKEN")
             return False
     
         if not user_name:
@@ -46,8 +104,8 @@ class EmailService:
         sender_name: str, 
         referral_url: str
     ) -> bool:
-        if not self.client:
-            logger.error("Cannot send email: MAILTRAP_API_TOKEN not configured")
+        if not self.enabled:
+            logger.error("Cannot send email: set SMTP_HOST or MAILTRAP_API_TOKEN")
             return False
         
         subject = f"🎉 You're invited!"
@@ -59,16 +117,8 @@ class EmailService:
             
             logger.info(f"Attempting to send referral email from {sender_email_to_use} to {recipient_email}")
             
-            mail = mt.Mail(
-                sender=mt.Address(email=sender_email_to_use, name='Kortix'),
-                to=[mt.Address(email=recipient_email, name=recipient_name)],
-                subject=subject,
-                text=text_content,
-                html=html_content,
-                category="referral"
-            )
-            
-            response = self.client.send(mail)
+            response = self._deliver(sender_email_to_use, 'Kortix', recipient_email, recipient_name,
+                                     subject, text_content, html_content, "referral")
             
             logger.info(f"Referral email sent to {recipient_email} from {sender_name}. Response: {response}")
             return True
@@ -78,7 +128,7 @@ class EmailService:
             error_details = str(e)
             logger.error(f"Error sending referral email to {recipient_email}: {error_details}")
             logger.error(f"Error type: {error_type}")
-            logger.error(f"Mailtrap API Token present: {bool(self.api_token)}, Token prefix: {self.api_token[:8] if self.api_token else 'None'}...")
+            logger.error(f"Email backend: {self.backend}")
             logger.error(f"Sender email: {sender_email_to_use}")
             
             if hasattr(e, 'response'):
@@ -96,16 +146,8 @@ class EmailService:
         text_content: str
     ) -> bool:
         try:
-            mail = mt.Mail(
-                sender=mt.Address(email=self.sender_email, name=self.sender_name),
-                to=[mt.Address(email=to_email, name=to_name)],
-                subject=subject,
-                text=text_content,
-                html=html_content,
-                category="welcome"
-            )
-            
-            response = self.client.send(mail)
+            response = self._deliver(self.sender_email, self.sender_name, to_email, to_name,
+                                     subject, text_content, html_content, "welcome")
             
             logger.debug(f"Welcome email sent to {to_email}. Response: {response}")
             return True
@@ -306,8 +348,8 @@ Claim your invite: {referral_url}
 
     def send_otp_email(self, user_email: str, otp_code: str) -> bool:
         """Send an OTP-only email (no magic link button) for users with expired links."""
-        if not self.client:
-            logger.error("Cannot send email: MAILTRAP_API_TOKEN not configured")
+        if not self.enabled:
+            logger.error("Cannot send email: set SMTP_HOST or MAILTRAP_API_TOKEN")
             return False
 
         subject = "Your Kortix verification code"
@@ -315,16 +357,9 @@ Claim your invite: {referral_url}
         text_content = self._get_otp_email_text(otp_code)
 
         try:
-            mail = mt.Mail(
-                sender=mt.Address(email=self.sender_email, name=self.sender_name),
-                to=[mt.Address(email=user_email, name=user_email.split('@')[0].title())],
-                subject=subject,
-                text=text_content,
-                html=html_content,
-                category="otp"
-            )
-
-            response = self.client.send(mail)
+            response = self._deliver(self.sender_email, self.sender_name, user_email,
+                                     user_email.split('@')[0].title(), subject, text_content,
+                                     html_content, "otp")
             logger.info(f"OTP email sent to {user_email}. Response: {response}")
             return True
 
