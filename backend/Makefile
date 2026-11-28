@@ -1,4 +1,4 @@
-.PHONY: verify check lint test-imports lint-fix doctor stress mcp-example
+.PHONY: verify check lint test-imports lint-fix doctor stress mcp-example research-mcp deploy-mcp watchdog
 
 verify:
 	@echo "Running build verification..."
@@ -31,3 +31,16 @@ stress:
 # Starter MCP server with example tools (http://127.0.0.1:8765/mcp)
 mcp-example:
 	@uv run python mcp_servers/example_tools.py
+
+# Free research tools for agents (arXiv, OpenAlex, Crossref, Wikipedia, SearXNG): http://127.0.0.1:8766/mcp
+research-mcp:
+	@MCP_PORT=8766 uv run python mcp_servers/research_tools.py
+
+# Build-and-ship tools for agents (scaffold MCP servers/services, compose, CI): http://127.0.0.1:8767/mcp
+deploy-mcp:
+	@MCP_PORT=8767 uv run python mcp_servers/deploy_tools.py
+
+# Self-healing watchdog. One cycle: make watchdog ARGS="--once"
+#   make watchdog ARGS="--interval 300 --api-url http://localhost:8000 --alert-webhook https://ntfy.sh/your-topic"
+watchdog:
+	@uv run python scripts/watchdog.py $(ARGS)
