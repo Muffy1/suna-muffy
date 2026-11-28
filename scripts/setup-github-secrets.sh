@@ -4,7 +4,7 @@
 
 set -e
 
-REPO="kortix-ai/suna"
+REPO="${1:-Muffy1/suna-muffy}"
 
 echo "=========================================="
 echo "GitHub Secrets Setup for CI/CD"

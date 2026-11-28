@@ -14,6 +14,7 @@ class ModelProvider(Enum):
     XAI = "xai"
     MOONSHOTAI = "moonshotai"
     MINIMAX = "minimax"
+    OLLAMA = "ollama"
 
 class ModelCapability(Enum):
     CHAT = "chat"
@@ -138,7 +139,13 @@ class Model:
             self._apply_provider_config(params, provider)
         
         self._apply_overrides(params, override_params)
-        
+
+        # Ollama's default context window (2048 tokens) is far smaller than the
+        # agent's system prompt, so set num_ctx unless the caller overrode it.
+        if self.provider == ModelProvider.OLLAMA:
+            import os
+            params.setdefault("num_ctx", int(os.getenv("OLLAMA_NUM_CTX", "32768")))
+
         return params
     
     def _apply_model_config(self, params: Dict[str, Any]):

@@ -29,7 +29,45 @@ if daytona_config.target:
 else:
     logger.warning("No Daytona target found in environment variables")
 
-daytona = AsyncDaytona(daytona_config)
+
+
+class SandboxNotConfiguredError(RuntimeError):
+    """Raised when a sandbox is needed but no Daytona server is configured."""
+
+
+class _LazyDaytona:
+    """Create the Daytona client on first use instead of at import.
+
+    AsyncDaytona() raises without an API key, and this module is imported by
+    the API at startup, so an eager client made the whole backend refuse to
+    start without a (paid) Daytona key. Now the backend starts, and only
+    sandbox features fail, with an actionable message, until it is set up.
+    """
+
+    def __init__(self, cfg: DaytonaConfig):
+        self._cfg = cfg
+        self._client = None
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._cfg.api_key)
+
+    def _get(self) -> AsyncDaytona:
+        if self._client is None:
+            if not self._cfg.api_key:
+                raise SandboxNotConfiguredError(
+                    "Sandbox is not configured. Set DAYTONA_API_KEY and DAYTONA_SERVER_URL. "
+                    "Daytona is open source and can be self-hosted for free "
+                    "(https://github.com/daytonaio/daytona); its cloud service is paid."
+                )
+            self._client = AsyncDaytona(self._cfg)
+        return self._client
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+daytona = _LazyDaytona(daytona_config)
 
 async def get_or_start_sandbox(sandbox_id: str) -> AsyncSandbox:
     """Retrieve a sandbox by ID, check its state, and start it if needed."""

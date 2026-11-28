@@ -13,6 +13,11 @@ import time
 import base64
 import replicate
 import httpx
+from core.tools.free_web import searxng_search, local_scrape, firecrawl_configured
+from core.sandbox.sandbox import daytona
+
+# Without a sandbox, scraped text is returned inline, capped at this many characters per page
+INLINE_SCRAPE_MAX_CHARS = 20000
 
 # TODO: add subpages, etc... in filters as sometimes its necessary 
 
@@ -110,14 +115,18 @@ class SandboxWebSearchTool(SandboxToolsBase):
         self.tavily_api_key = config.TAVILY_API_KEY
         self.firecrawl_api_key = config.FIRECRAWL_API_KEY
         self.firecrawl_url = config.FIRECRAWL_URL
-        
-        if not self.tavily_api_key:
-            logging.warning("TAVILY_API_KEY not configured - Web Search Tool will not be available")
-        if not self.firecrawl_api_key:
-            logging.warning("FIRECRAWL_API_KEY not configured - Web Scraping Tool will not be available")
+        # Free, self-hosted alternatives: SearXNG for search, built-in scraper
+        self.searxng_url = config.SEARXNG_URL
+        self.use_firecrawl = firecrawl_configured(self.firecrawl_api_key, self.firecrawl_url)
 
-        # Tavily asynchronous search client
-        self.tavily_client = AsyncTavilyClient(api_key=self.tavily_api_key)
+        if not self.tavily_api_key and not self.searxng_url:
+            logging.warning("Neither TAVILY_API_KEY nor SEARXNG_URL configured - Web Search will not be available")
+        if not self.use_firecrawl:
+            logging.info("Firecrawl not configured - using the built-in web scraper")
+
+        # Tavily asynchronous search client (only when a key is configured;
+        # the constructor raises MissingAPIKeyError without one)
+        self.tavily_client = AsyncTavilyClient(api_key=self.tavily_api_key) if self.tavily_api_key else None
 
     @openapi_schema({
         "type": "function",
@@ -176,8 +185,8 @@ IMPORTANT: For batch searches, pass query as a native array of strings, NOT as a
         """
         try:
             # Check if Tavily API key is configured
-            if not self.tavily_api_key:
-                return self.fail_response("Web Search is not available. TAVILY_API_KEY is not configured.")
+            if not self.tavily_api_key and not self.searxng_url:
+                return self.fail_response("Web Search is not available. Configure SEARXNG_URL (free, self-hosted) or TAVILY_API_KEY.")
             
             # Normalize num_results
             if num_results is None:
@@ -310,13 +319,16 @@ IMPORTANT: For batch searches, pass query as a native array of strings, NOT as a
         - dict with success status, results, answer, images (with OCR & dimensions), and full response
         """
         try:
-            search_response = await self.tavily_client.search(
-                query=query,
-                max_results=num_results,
-                include_images=True,
-                include_answer="advanced",
-                search_depth="advanced",
-            )
+            if self.tavily_client is not None:
+                search_response = await self.tavily_client.search(
+                    query=query,
+                    max_results=num_results,
+                    include_images=True,
+                    include_answer="advanced",
+                    search_depth="advanced",
+                )
+            else:
+                search_response = await searxng_search(self.searxng_url, query, num_results)
             
             # Extract results and answer
             results = search_response.get('results', [])
@@ -565,13 +577,12 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
         """
         try:
             # Check if Firecrawl API key is configured
-            if not self.firecrawl_api_key:
-                return self.fail_response("Web Scraping is not available. FIRECRAWL_API_KEY is not configured.")
             
             logging.info(f"Starting to scrape webpages: {urls}")
             
-            # Ensure sandbox is initialized
-            await self._ensure_sandbox()
+            # Ensure sandbox is initialized (results are saved there when one is configured)
+            if daytona.configured:
+                await self._ensure_sandbox()
             
             # Parse the URLs parameter
             if not urls:
@@ -619,12 +630,12 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
             
             # Create success/failure message
             if successful == len(results):
-                message = f"Successfully scraped all {len(results)} URLs. Results saved to:"
+                message = f"Successfully scraped all {len(results)} URLs." + (" Results saved to:" if any(r.get("file_path") for r in results) else "")
                 for r in results:
                     if r.get("file_path"):
                         message += f"\n- {r.get('file_path')}"
             elif successful > 0:
-                message = f"Scraped {successful} URLs successfully and {failed} failed. Results saved to:"
+                message = f"Scraped {successful} URLs successfully and {failed} failed." + (" Results saved to:" if any(r.get("file_path") for r in results) else "")
                 for r in results:
                     if r.get("success", False) and r.get("file_path"):
                         message += f"\n- {r.get('file_path')}"
@@ -635,6 +646,13 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
             else:
                 error_details = "; ".join([f"{r.get('url')}: {r.get('error', 'Unknown error')}" for r in results])
                 return self.fail_response(f"Failed to scrape all {len(results)} URLs. Errors: {error_details}")
+
+            # Pages returned inline (no sandbox configured)
+            for r in results:
+                if r.get("success") and "content" in r:
+                    message += f"\n\n## {r.get('title') or r.get('url')}\nSource: {r.get('url')}\n\n{r['content']}"
+                    if r.get("truncated"):
+                        message += f"\n\n[Truncated: showing {INLINE_SCRAPE_MAX_CHARS} of {r['content_length']} characters]"
             
             return ToolResult(
                 success=True,
@@ -646,6 +664,56 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
             logging.error(f"Error in scrape_webpage: {error_message}")
             return self.fail_response(f"Error processing scrape request: {error_message[:200]}")
     
+    async def _firecrawl_scrape(self, url: str, include_html: bool = False) -> dict:
+        """Scrape one URL with Firecrawl (cloud or self-hosted)."""
+        logging.info(f"Sending request to Firecrawl for URL: {url}")
+        async with get_http_client() as client:
+            headers = {"Content-Type": "application/json"}
+            if self.firecrawl_api_key:  # self-hosted Firecrawl may not need a key
+                headers["Authorization"] = f"Bearer {self.firecrawl_api_key}"
+            # Determine formats to request based on include_html flag
+            formats = ["markdown"]
+            if include_html:
+                formats.append("html")
+
+            payload = {
+                "url": url,
+                "formats": formats
+            }
+
+            # Use longer timeout and retry logic for more reliability
+            max_retries = 3
+            timeout_seconds = 30
+            retry_count = 0
+
+            while retry_count < max_retries:
+                try:
+                    logging.info(f"Sending request to Firecrawl (attempt {retry_count + 1}/{max_retries})")
+                    response = await client.post(
+                        f"{self.firecrawl_url}/v1/scrape",
+                        json=payload,
+                        headers=headers,
+                        timeout=timeout_seconds,
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+                    logging.info(f"Successfully received response from Firecrawl for {url}")
+                    break
+                except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError) as timeout_err:
+                    retry_count += 1
+                    logging.warning(f"Request timed out (attempt {retry_count}/{max_retries}): {str(timeout_err)}")
+                    if retry_count >= max_retries:
+                        raise Exception(f"Request timed out after {max_retries} attempts with {timeout_seconds}s timeout")
+                    # Exponential backoff
+                    logging.info(f"Waiting {2 ** retry_count}s before retry")
+                    await asyncio.sleep(2 ** retry_count)
+                except Exception as e:
+                    # Don't retry on non-timeout errors
+                    logging.error(f"Error during scraping: {str(e)}")
+                    raise e
+
+        return data
+
     async def _scrape_single_url(self, url: str, include_html: bool = False) -> dict:
         """
         Helper function to scrape a single URL and return the result information.
@@ -663,53 +731,11 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
         logging.info(f"Scraping single URL: {url}")
         
         try:
-            # ---------- Firecrawl scrape endpoint ----------
-            logging.info(f"Sending request to Firecrawl for URL: {url}")
-            async with get_http_client() as client:
-                headers = {
-                    "Authorization": f"Bearer {self.firecrawl_api_key}",
-                    "Content-Type": "application/json",
-                }
-                # Determine formats to request based on include_html flag
-                formats = ["markdown"]
-                if include_html:
-                    formats.append("html")
-                
-                payload = {
-                    "url": url,
-                    "formats": formats
-                }
-                
-                # Use longer timeout and retry logic for more reliability
-                max_retries = 3
-                timeout_seconds = 30
-                retry_count = 0
-                
-                while retry_count < max_retries:
-                    try:
-                        logging.info(f"Sending request to Firecrawl (attempt {retry_count + 1}/{max_retries})")
-                        response = await client.post(
-                            f"{self.firecrawl_url}/v1/scrape",
-                            json=payload,
-                            headers=headers,
-                            timeout=timeout_seconds,
-                        )
-                        response.raise_for_status()
-                        data = response.json()
-                        logging.info(f"Successfully received response from Firecrawl for {url}")
-                        break
-                    except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError) as timeout_err:
-                        retry_count += 1
-                        logging.warning(f"Request timed out (attempt {retry_count}/{max_retries}): {str(timeout_err)}")
-                        if retry_count >= max_retries:
-                            raise Exception(f"Request timed out after {max_retries} attempts with {timeout_seconds}s timeout")
-                        # Exponential backoff
-                        logging.info(f"Waiting {2 ** retry_count}s before retry")
-                        await asyncio.sleep(2 ** retry_count)
-                    except Exception as e:
-                        # Don't retry on non-timeout errors
-                        logging.error(f"Error during scraping: {str(e)}")
-                        raise e
+            if self.use_firecrawl:
+                data = await self._firecrawl_scrape(url, include_html)
+            else:
+                # Built-in scraper (free, no API key)
+                data = await local_scrape(url, include_html=include_html)
 
             # Format the response
             title = data.get("data", {}).get("metadata", {}).get("title", "")
@@ -748,6 +774,17 @@ IMPORTANT: You should ALWAYS collect multiple relevant URLs from web-search resu
             
             logging.info(f"Generated filename: {safe_filename}")
             
+            if not daytona.configured:
+                # No sandbox to save into: hand the text straight back to the agent
+                return {
+                    "url": url,
+                    "success": True,
+                    "title": title,
+                    "content": markdown_content[:INLINE_SCRAPE_MAX_CHARS],
+                    "truncated": len(markdown_content) > INLINE_SCRAPE_MAX_CHARS,
+                    "content_length": len(markdown_content)
+                }
+
             # Save results to a file in the /workspace/scrape directory
             scrape_dir = f"{self.workspace_path}/scrape"
             await self.sandbox.fs.create_folder(scrape_dir, "755")
