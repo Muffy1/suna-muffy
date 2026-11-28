@@ -161,8 +161,16 @@ class ThreadSearchService:
 
         # Check if OpenAI API key is available
         self._openai_api_key = os.getenv("OPENAI_API_KEY")
+        # A free provider (MEMORY_EMBEDDING_PROVIDER=ollama or local) is used via
+        # the shared EmbeddingService instead of calling OpenAI directly
+        from core.utils.config import config as _config
+        provider = (_config.MEMORY_EMBEDDING_PROVIDER or "openai").lower()
+        self._use_shared_embeddings = provider in ("ollama", "local")
 
-        if self._openai_api_key:
+        if self._use_shared_embeddings:
+            self._is_configured = True
+            logger.info(f"[ThreadSearch] Service configured with {provider} embeddings + Supabase pgvector")
+        elif self._openai_api_key:
             self._is_configured = True
             logger.info("[ThreadSearch] Service configured with OpenAI + Supabase pgvector")
         else:
@@ -189,6 +197,14 @@ class ThreadSearchService:
 
     async def _create_embedding(self, text: str) -> Optional[List[float]]:
         """Create an embedding vector for the given text (async, non-blocking)."""
+        if self._use_shared_embeddings:
+            try:
+                from core.memory.embedding_service import embedding_service
+                return await embedding_service.embed_text(text[:30000])
+            except Exception as e:
+                logger.error(f"[ThreadSearch] Failed to create embedding: {type(e).__name__}: {e}")
+                return None
+
         openai = self._get_openai_client()
         if not openai:
             logger.error("[ThreadSearch] _create_embedding: No OpenAI client available")

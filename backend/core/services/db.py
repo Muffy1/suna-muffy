@@ -187,11 +187,18 @@ def _get_dsn() -> str:
     project_ref = config.SUPABASE_URL.replace("https://", "").split(".")[0]
     password = os.getenv("POSTGRES_PASSWORD")
     if not password:
-        raise RuntimeError("DATABASE_URL, DATABASE_POOLER_URL, or POSTGRES_PASSWORD required")
+        raise RuntimeError(
+            "DATABASE_URL, DATABASE_POOLER_URL, or POSTGRES_PASSWORD required "
+            "(local Supabase: DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres)"
+        )
     
-    # URL-encode password when constructing URL from components
+    # URL-encode password when constructing URL from components. This is
+    # Supabase's direct connection; the pooler host is region-specific
+    # (aws-0-<region>.pooler.supabase.com), so set DATABASE_POOLER_URL for it.
+    # The previous form ("postgres.<ref>:<password>.supabase.com:6543") had no
+    # "@" between password and host and could never connect.
     encoded_password = quote(password, safe='')
-    return f"postgresql+psycopg://postgres.{project_ref}:{encoded_password}.supabase.com:6543/postgres"
+    return f"postgresql+psycopg://postgres:{encoded_password}@db.{project_ref}.supabase.co:5432/postgres"
 
 
 def _get_read_replica_dsn() -> Optional[str]:
