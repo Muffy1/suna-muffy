@@ -51,7 +51,7 @@ class Configuration:
     AGENT_TOOL_EXECUTION_STRATEGY: str = "parallel"  # "parallel" or "sequential"
     
     # Model selection
-    # Options: "bedrock", "anthropic", "minimax", "grok", "openai"
+    # Options: "bedrock", "anthropic", "minimax", "grok", "openai", "ollama" (free, local)
     MAIN_LLM: str = "bedrock"
     # Optional: Override the default model for the selected provider
     # If not set, uses the default model for the provider:
@@ -306,6 +306,9 @@ class Configuration:
     OPENROUTER_API_BASE: Optional[str] = "https://openrouter.ai/api/v1"
     OPENAI_COMPATIBLE_API_KEY: Optional[str] = None
     OPENAI_COMPATIBLE_API_BASE: Optional[str] = None
+    # Local Ollama (free, open source). LiteLLM reads OLLAMA_API_BASE from the environment.
+    OLLAMA_API_BASE: Optional[str] = "http://localhost:11434"
+    OLLAMA_NUM_CTX: Optional[int] = 32768
     OR_SITE_URL: Optional[str] = "https://www.kortix.com"
     OR_APP_NAME: Optional[str] = "Kortix.com"
     

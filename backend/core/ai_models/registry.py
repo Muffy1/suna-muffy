@@ -31,6 +31,11 @@ class BedrockConfig:
 
 
 class PricingPresets:
+    FREE = ModelPricing(
+        input_cost_per_million_tokens=0.0,
+        output_cost_per_million_tokens=0.0,
+    )
+
     HAIKU_4_5 = ModelPricing(
         input_cost_per_million_tokens=1.00,
         output_cost_per_million_tokens=5.00,
@@ -116,6 +121,25 @@ def _create_kimi_model_config() -> ModelConfig:
 
 
 
+
+def _create_ollama_model(model_id: str, name: str, aliases: List[str], priority: int, litellm_model_id: str) -> Model:
+    """A model served by a local Ollama instance (free, open source)."""
+    return Model(
+        id=model_id,
+        name=name,
+        litellm_model_id=litellm_model_id,
+        provider=ModelProvider.OLLAMA,
+        aliases=aliases,
+        context_window=int(getattr(config, "OLLAMA_NUM_CTX", None) or 32768),
+        capabilities=[ModelCapability.CHAT, ModelCapability.FUNCTION_CALLING],
+        pricing=PricingPresets.FREE,
+        tier_availability=["free", "paid"],
+        priority=priority,
+        recommended=True,
+        enabled=True,
+    )
+
+
 def _should_use_bedrock() -> bool:
     return config.ENV_MODE in (EnvMode.STAGING, EnvMode.PRODUCTION) and config.MAIN_LLM == "bedrock"
 
@@ -199,6 +223,7 @@ class ModelFactory:
             "openai": "openrouter/openai/gpt-4o-mini",
             "minimax": "openrouter/minimax/minimax-m2.1",
             "kimi": "openrouter/moonshotai/kimi-k2.5",
+            "ollama": "ollama_chat/qwen2.5:14b",
         }
 
         if main_llm == "kimi":
@@ -303,6 +328,11 @@ class ModelFactory:
                 priority=102,
                 recommended=True,
                 enabled=True,
+            )
+        elif main_llm == "ollama":
+            return _create_ollama_model(
+                "kortix/basic", "Kortix Basic", ["kortix-basic", "Kortix Basic"], 102,
+                custom_model or default_models["ollama"],
             )
         elif main_llm == "openrouter":
             # Generic OpenRouter - use custom model or fallback to minimax
@@ -355,6 +385,7 @@ class ModelFactory:
             "openai": "openrouter/openai/gpt-4o-mini",
             "minimax": "openrouter/minimax/minimax-m2.1",
             "kimi": "openrouter/moonshotai/kimi-k2.5",
+            "ollama": "ollama_chat/qwen2.5:14b",
         }
 
         if main_llm == "kimi":
@@ -462,6 +493,12 @@ class ModelFactory:
                 priority=101,
                 recommended=True,
                 enabled=True,
+            )
+        elif main_llm == "ollama":
+            return _create_ollama_model(
+                "kortix/power", "Kortix Advanced Mode",
+                ["kortix-power", "Kortix POWER Mode", "Kortix Power", "Kortix Advanced Mode"], 101,
+                custom_model or default_models["ollama"],
             )
         elif main_llm == "openrouter":
             # Generic OpenRouter - use custom model or fallback to minimax

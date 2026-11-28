@@ -102,6 +102,9 @@ def setup_api_keys() -> None:
     if getattr(config, 'AWS_BEARER_TOKEN_BEDROCK', None):
         os.environ["AWS_BEARER_TOKEN_BEDROCK"] = config.AWS_BEARER_TOKEN_BEDROCK
 
+    if getattr(config, 'OLLAMA_API_BASE', None):
+        os.environ.setdefault("OLLAMA_API_BASE", config.OLLAMA_API_BASE)
+
 
 def _configure_openai_compatible(model_name: str, api_key: Optional[str], api_base: Optional[str]) -> None:
     if not model_name.startswith("openai-compatible/"):
