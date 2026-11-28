@@ -22,6 +22,16 @@
 # Access:
 #   - Kortix Super Worker Frontend:     http://localhost:3000
 #   - Kortix Super Worker Backend API:  http://localhost:8000
+#   - SearXNG (free web search):        http://localhost:8888
+#   - Mailpit (free local email inbox): http://localhost:8025
+#
+# Free, self-hosted services included here:
+#   searxng  - web/image search instead of Tavily/Serper (SEARXNG_URL)
+#   mailpit  - catches outgoing email locally instead of Mailtrap (SMTP_HOST)
+#   ollama   - local LLM instead of paid APIs; opt in with:
+#                docker compose --profile ollama up -d
+#                docker compose exec ollama ollama pull qwen2.5:14b
+#              or install Ollama on the host and use host.docker.internal
 # ============================================================================
 
 services:
@@ -38,6 +48,32 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
+
+  searxng:
+    image: searxng/searxng:latest
+    ports:
+      - "127.0.0.1:8888:8080"
+    volumes:
+      - ./backend/core/services/docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8888/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:-kortix-local-searxng-change-me}
+    restart: unless-stopped
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"   # web inbox; SMTP is on mailpit:1025 inside the network
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
 
   backend:
     image: ghcr.io/suna-ai/suna-backend:latest
@@ -61,9 +97,16 @@ services:
       - 1.1.1.1
     dns_search:
       - .
+    # Lets the backend reach an Ollama install on the host (OLLAMA_API_BASE=http://host.docker.internal:11434)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_healthy
+      searxng:
+        condition: service_started
+      mailpit:
+        condition: service_started
 
 
   frontend:
@@ -86,3 +129,4 @@ services:
 
 volumes:
   redis_data:
+  ollama_data:

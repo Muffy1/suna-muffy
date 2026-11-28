@@ -1,0 +1,19 @@
+# SearXNG settings for Kortix: a private, self-hosted search backend
+# (free replacement for the paid Tavily and Serper APIs).
+# Docs: https://docs.searxng.org/admin/settings/index.html
+use_default_settings: true
+
+server:
+  # Overridden by the SEARXNG_SECRET environment variable (see docker-compose.yaml).
+  # Change it for any instance reachable by other people.
+  secret_key: "kortix-local-searxng-change-me"
+  # Private instance used by the backend only: no bot limiter needed
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  # The backend requests format=json; SearXNG disables it by default
+  formats:
+    - html
+    - json
