@@ -110,6 +110,44 @@ class LocalEmbeddingProvider(EmbeddingProvider):
         embeddings = await self.embed([text])
         return embeddings[0]
 
+class OllamaEmbeddingProvider(EmbeddingProvider):
+    """Free, local embeddings from an Ollama server (e.g. nomic-embed-text)."""
+
+    def __init__(self, model: str = "nomic-embed-text", base_url: Optional[str] = None):
+        self.model = model
+        self.base_url = (base_url or config.OLLAMA_API_BASE or "http://localhost:11434").rstrip("/")
+
+    async def embed(self, texts: List[str]) -> List[List[float]]:
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=120) as client:
+                resp = await client.post(f"{self.base_url}/api/embed",
+                                         json={"model": self.model, "input": texts})
+                resp.raise_for_status()
+                return resp.json()["embeddings"]
+        except Exception as e:
+            logger.error(f"Ollama embedding error: {str(e)}")
+            raise
+
+    async def embed_single(self, text: str) -> List[float]:
+        embeddings = await self.embed([text])
+        return embeddings[0]
+
+
+# The database columns are vector(1536), the size of OpenAI text-embedding-3-small.
+# Smaller vectors (Ollama nomic-embed-text: 768, all-MiniLM-L6-v2: 384) are
+# zero-padded to fit. Padding every vector the same way leaves dot products and
+# norms, and therefore cosine similarity, unchanged. Vectors from different
+# models are not comparable, so don't switch providers on a populated database.
+EMBEDDING_DIM = 1536
+
+
+def fit_to_db_dimension(vector: List[float]) -> List[float]:
+    if len(vector) > EMBEDDING_DIM:
+        raise ValueError(f"Embedding has {len(vector)} dimensions; the database stores at most {EMBEDDING_DIM}")
+    return list(vector) + [0.0] * (EMBEDDING_DIM - len(vector))
+
+
 class EmbeddingService:
     def __init__(self, provider: Optional[str] = None, model: Optional[str] = None):
         self.provider_name = provider or config.MEMORY_EMBEDDING_PROVIDER or "openai"
@@ -135,6 +173,11 @@ class EmbeddingService:
             logger.info(f"Using Voyage AI embedding provider with model: {model}")
             return VoyageAIEmbeddingProvider(model=model)
         
+        elif provider_name == "ollama":
+            model = self.model or config.OLLAMA_EMBEDDING_MODEL or "nomic-embed-text"
+            logger.info(f"Using Ollama embedding provider with model: {model}")
+            return OllamaEmbeddingProvider(model=model)
+
         elif provider_name == "local":
             model = self.model or "all-MiniLM-L6-v2"
             logger.info(f"Using local embedding provider with model: {model}")
@@ -148,7 +191,7 @@ class EmbeddingService:
         if not text or not text.strip():
             raise ValueError("Text cannot be empty")
         
-        return await self.provider.embed_single(text)
+        return fit_to_db_dimension(await self.provider.embed_single(text))
     
     async def embed_texts(self, texts: List[str]) -> List[List[float]]:
         if not texts:
@@ -158,7 +201,7 @@ class EmbeddingService:
         if not valid_texts:
             raise ValueError("All texts are empty")
         
-        return await self.provider.embed(valid_texts)
+        return [fit_to_db_dimension(v) for v in await self.provider.embed(valid_texts)]
     
     async def embed_batch(self, texts: List[str], batch_size: int = 100) -> List[List[float]]:
         if not texts:

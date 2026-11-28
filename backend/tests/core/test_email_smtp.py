@@ -39,6 +39,7 @@ def smtp_env(monkeypatch):
     monkeypatch.delenv("MAILTRAP_API_TOKEN", raising=False)
     monkeypatch.setenv("SMTP_HOST", "smtp.example.org")
     monkeypatch.setenv("SMTP_PORT", "587")
+    monkeypatch.setenv("SMTP_SECURITY", "starttls")  # don't inherit the caller's setting
     monkeypatch.setenv("SMTP_USERNAME", "bot@example.org")
     monkeypatch.setenv("SMTP_PASSWORD", "app-password")
     monkeypatch.setenv("EMAIL_SENDER_ADDRESS", "noreply@example.org")
