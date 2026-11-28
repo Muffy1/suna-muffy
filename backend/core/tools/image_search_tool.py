@@ -1,9 +1,11 @@
 from dotenv import load_dotenv
+from core.tools.free_web import searxng_image_search
 from core.agentpress.tool import ToolResult, openapi_schema, tool_metadata
 from core.utils.config import config
 from core.sandbox.tool_base import SandboxToolsBase
 from core.agentpress.thread_manager import ThreadManager
 from core.services.http_client import get_http_client
+import asyncio
 import httpx
 import json
 import logging
@@ -54,10 +56,12 @@ class SandboxImageSearchTool(SandboxToolsBase):
         load_dotenv()
         # Use API keys from config
         self.serper_api_key = config.SERPER_API_KEY
-        
-        if not self.serper_api_key:
+        # Free, self-hosted alternative to Serper
+        self.searxng_url = config.SEARXNG_URL
+
+        if not self.serper_api_key and not self.searxng_url:
             from core.utils.logger import logger
-            logger.warning("SERPER_API_KEY not configured - Image Search Tool will not be available")
+            logger.warning("Neither SERPER_API_KEY nor SEARXNG_URL configured - Image Search Tool will not be available")
 
     @openapi_schema({
         "type": "function",
@@ -110,8 +114,8 @@ class SandboxImageSearchTool(SandboxToolsBase):
         
         try:
             # Check if Serper API key is configured
-            if not self.serper_api_key:
-                return self.fail_response("Image Search is not available. SERPER_API_KEY is not configured.")
+            if not self.serper_api_key and not self.searxng_url:
+                return self.fail_response("Image Search is not available. Configure SEARXNG_URL (free, self-hosted) or SERPER_API_KEY.")
             
             # Validate inputs
             if isinstance(query, str):
@@ -126,10 +130,6 @@ class SandboxImageSearchTool(SandboxToolsBase):
                 queries = query
             else:
                 return self.fail_response("Query must be either a string or list of strings.")
-            
-            # Check if SERPER API key is available
-            if not self.serper_api_key:
-                return self.fail_response("SERPER_API_KEY not configured. Image search is not available.")
             
             # Normalize num_results
             if num_results is None:
@@ -152,23 +152,30 @@ class SandboxImageSearchTool(SandboxToolsBase):
                 # Single API request  
                 payload = {"q": queries[0], "num": num_results}
             
-            # SERPER API request
             start_time = time.time()
-            async with get_http_client() as client:
-                headers = {
-                    "X-API-KEY": self.serper_api_key,
-                    "Content-Type": "application/json"
-                }
-                
-                response = await client.post(
-                    "https://google.serper.dev/images",
-                    json=payload,
-                    headers=headers,
-                    timeout=30.0
-                )
-                
-                response.raise_for_status()
-                data = response.json()
+            if not self.serper_api_key:
+                # SearXNG (free): build the same response shape Serper returns
+                found = await asyncio.gather(*[
+                    searxng_image_search(self.searxng_url, q, num_results) for q in queries
+                ])
+                data = [{"images": imgs} for imgs in found] if is_batch else {"images": found[0]}
+            else:
+                # SERPER API request
+                async with get_http_client() as client:
+                    headers = {
+                        "X-API-KEY": self.serper_api_key,
+                        "Content-Type": "application/json"
+                    }
+
+                    response = await client.post(
+                        "https://google.serper.dev/images",
+                        json=payload,
+                        headers=headers,
+                        timeout=30.0
+                    )
+
+                    response.raise_for_status()
+                    data = response.json()
             elapsed_time = round(time.time() - start_time, 2)
             
             if is_batch:

@@ -111,16 +111,16 @@ class ToolManager:
         self.thread_manager.add_tool(TaskListTool, project_id=self.project_id, thread_manager=self.thread_manager, thread_id=self.thread_id)
         
         # Search tools (if API keys configured AND enabled in config)
-        if (config.TAVILY_API_KEY or config.FIRECRAWL_API_KEY) and self._is_tool_enabled('web_search_tool'):
+        if (config.TAVILY_API_KEY or config.SEARXNG_URL or config.FIRECRAWL_API_KEY) and self._is_tool_enabled('web_search_tool'):
             enabled_methods = self._get_enabled_methods_for_tool('web_search_tool')
             self.thread_manager.add_tool(SandboxWebSearchTool, function_names=enabled_methods, thread_manager=self.thread_manager, project_id=self.project_id)
         
-        if config.SERPER_API_KEY and self._is_tool_enabled('image_search_tool'):
+        if (config.SERPER_API_KEY or config.SEARXNG_URL) and self._is_tool_enabled('image_search_tool'):
             enabled_methods = self._get_enabled_methods_for_tool('image_search_tool')
             self.thread_manager.add_tool(SandboxImageSearchTool, function_names=enabled_methods, thread_manager=self.thread_manager, project_id=self.project_id)
         
         # Browser tool
-        if self._is_tool_enabled('browser_tool'):
+        if config.DAYTONA_API_KEY and self._is_tool_enabled('browser_tool'):  # runs in the sandbox
             from core.tools.browser_tool import BrowserTool
             enabled_methods = self._get_enabled_methods_for_tool('browser_tool')
             self.thread_manager.add_tool(
@@ -132,7 +132,10 @@ class ToolManager:
             )
         
         # Core sandbox tools - only register if enabled
-        core_sandbox_tools = [
+        sandbox_configured = bool(config.DAYTONA_API_KEY)
+        if not sandbox_configured:
+            logger.info("No sandbox configured (DAYTONA_API_KEY unset) - skipping sandbox tools")
+        core_sandbox_tools = [] if not sandbox_configured else [
             'sb_shell_tool', 
             'sb_git_sync', 
             'sb_files_tool',

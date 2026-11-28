@@ -343,6 +343,9 @@ class Configuration:
     CLOUDFLARE_API_TOKEN: Optional[str] = None
     FIRECRAWL_API_KEY: Optional[str] = None
     FIRECRAWL_URL: Optional[str] = "https://api.firecrawl.dev"
+    # Free, self-hosted metasearch (https://github.com/searxng/searxng). When set,
+    # web and image search use it instead of the paid Tavily/Serper APIs.
+    SEARXNG_URL: Optional[str] = None
     EXA_API_KEY: Optional[str] = None
     SEMANTIC_SCHOLAR_API_KEY: Optional[str] = None
     
