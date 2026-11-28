@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from core.services.supabase import DBConnection
 from core.services.llm import make_llm_api_call
 from core.utils.logger import logger
+from core.ai_models.registry import auxiliary_model
 
 # Default categories (from project_helpers.py - LLM picks or extends)
 DEFAULT_USE_CASE_CATEGORIES = [
@@ -363,7 +364,7 @@ async def analyze_conversation(
                 {"role": "system", "content": analysis_prompt},
                 {"role": "user", "content": conversation_text}
             ],
-            model_name="openai/gpt-5-nano-2025-08-07",
+            model_name=auxiliary_model("openai/gpt-5-nano-2025-08-07"),
             temperature=0.3,
             stream=False,
             response_format={"type": "json_object"},

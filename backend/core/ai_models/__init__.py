@@ -12,6 +12,7 @@ from .registry import (
     SONNET_BEDROCK_ARN,
     HAIKU_PRICING,
     HAIKU_4_5_PROFILE_ID,
+    auxiliary_model,
 )
 from .providers import (
     ProviderConfig,

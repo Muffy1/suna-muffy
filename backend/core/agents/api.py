@@ -32,6 +32,7 @@ from core.services.supabase import DBConnection
 
 # Import from new modules
 from core.agents.runner import execute_agent_run
+from core.ai_models.registry import auxiliary_model
 
 db = DBConnection()
 router = APIRouter(tags=["agent-runs"])
@@ -340,7 +341,7 @@ async def start_agent_run(
     elif agent_config and agent_config.get('model'):
         effective_model = agent_config['model']
     else:
-        effective_model = "anthropic/claude-sonnet-4-20250514"
+        effective_model = auxiliary_model("anthropic/claude-sonnet-4-20250514")
     
     if not is_new_thread and not project_id:
         from core.threads import repo as threads_repo

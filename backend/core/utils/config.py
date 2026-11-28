@@ -309,6 +309,8 @@ class Configuration:
     # Local Ollama (free, open source). LiteLLM reads OLLAMA_API_BASE from the environment.
     OLLAMA_API_BASE: Optional[str] = "http://localhost:11434"
     OLLAMA_NUM_CTX: Optional[int] = 32768
+    # Optional local vision model for image tasks, e.g. "ollama_chat/qwen2.5vl:7b"
+    OLLAMA_VISION_MODEL: Optional[str] = None
     OR_SITE_URL: Optional[str] = "https://www.kortix.com"
     OR_APP_NAME: Optional[str] = "Kortix.com"
     

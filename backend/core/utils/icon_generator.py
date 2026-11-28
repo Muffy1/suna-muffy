@@ -6,6 +6,7 @@ import traceback
 from typing import Dict
 from core.utils.logger import logger
 from core.services.llm import make_llm_api_call
+from core.ai_models.registry import auxiliary_model
 
 # Lucide React icons (hardcoded for performance)
 RELEVANT_ICONS = [
@@ -130,7 +131,7 @@ async def generate_icon_and_colors(name: str, description: str = "") -> Dict[str
     """
     logger.debug(f"Generating icon and colors for: {name}")
     try:
-        model_name = "openai/gpt-5-nano-2025-08-07"
+        model_name = auxiliary_model("openai/gpt-5-nano-2025-08-07")
         
         frontend_colors = [
             "#000000", "#FFFFFF", "#6366F1", "#10B981", "#F59E0B", 

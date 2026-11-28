@@ -151,6 +151,21 @@ def _get_main_llm() -> str:
 def _get_main_llm_model() -> Optional[str]:
     return getattr(config, 'MAIN_LLM_MODEL', None)
 
+
+def auxiliary_model(default: str, vision: bool = False) -> Optional[str]:
+    """Model for small background calls (titles, file names, icons, analysis).
+
+    These call sites hardcode paid models. With MAIN_LLM=ollama they use the
+    local model instead, so the app needs no paid LLM key at all. For vision
+    calls this returns OLLAMA_VISION_MODEL, or None when no local vision
+    model is configured (callers then skip the call and use their fallback).
+    """
+    if _get_main_llm() == "ollama":
+        if vision:
+            return getattr(config, 'OLLAMA_VISION_MODEL', None) or None
+        return "kortix/basic"
+    return default
+
 class ModelFactory:
     
     @staticmethod
