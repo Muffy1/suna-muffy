@@ -28,6 +28,12 @@
 # Free, self-hosted services included here:
 #   searxng  - web/image search instead of Tavily/Serper (SEARXNG_URL)
 #   mailpit  - catches outgoing email locally instead of Mailtrap (SMTP_HOST)
+#   research-mcp - free research tools for agents (arXiv, OpenAlex, Crossref,
+#              Wikipedia, SearXNG): add as custom MCP http://research-mcp:8766/mcp
+#   deploy-mcp - scaffolding/validation tools for building and shipping
+#              services and new MCP servers: http://deploy-mcp:8767/mcp
+#   watchdog - self-healing health checks; opt in with:
+#                docker compose --profile selfheal up -d
 #   ollama   - local LLM instead of paid APIs; opt in with:
 #                docker compose --profile ollama up -d
 #                docker compose exec ollama ollama pull qwen2.5:14b
@@ -37,8 +43,10 @@
 services:
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
-      - "6379:6379"
+      # Local only: this Redis has no password. Services reach it as redis:6379.
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
       - ./backend/core/services/docker/redis.conf:/usr/local/etc/redis/redis.conf:ro
@@ -75,9 +83,64 @@ services:
       - ollama_data:/root/.ollama
     restart: unless-stopped
 
+  research-mcp:
+    image: ghcr.io/suna-ai/suna-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["uv", "run", "python", "mcp_servers/research_tools.py"]
+    environment:
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8766
+      - SEARXNG_URL=http://searxng:8080
+    ports:
+      - "127.0.0.1:8766:8766"
+    depends_on:
+      - searxng
+    restart: unless-stopped
+
+  deploy-mcp:
+    image: ghcr.io/suna-ai/suna-backend:latest
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["uv", "run", "python", "mcp_servers/deploy_tools.py"]
+    environment:
+      - MCP_HOST=0.0.0.0
+      - MCP_PORT=8767
+    ports:
+      - "127.0.0.1:8767:8767"
+    restart: unless-stopped
+
+  watchdog:
+    image: ghcr.io/suna-ai/suna-backend:latest
+    profiles: ["selfheal"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    # Alerts: set WATCHDOG_ALERT_WEBHOOK (e.g. https://ntfy.sh/your-topic) and/or
+    # WATCHDOG_ALERT_EMAIL in backend/.env
+    command: ["uv", "run", "python", "scripts/watchdog.py", "--interval", "300",
+              "--api-url", "http://backend:8000", "--mcp-url", "http://research-mcp:8766/mcp"]
+    volumes:
+      - ./backend/.env:/app/.env:ro
+      - watchdog_data:/data
+    environment:
+      - WATCHDOG_STATE=/data/watchdog.json
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=
+      - REDIS_SSL=False
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
   backend:
     image: ghcr.io/suna-ai/suna-backend:latest
     platform: linux/amd64
+    restart: unless-stopped
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -97,6 +160,12 @@ services:
       - 1.1.1.1
     dns_search:
       - .
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     # Lets the backend reach an Ollama install on the host (OLLAMA_API_BASE=http://host.docker.internal:11434)
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -111,6 +180,7 @@ services:
 
   frontend:
     init: true
+    restart: unless-stopped
     build:
       # Use the monorepo root as build context so workspace packages
       # (e.g. packages/shared) are available during the frontend Docker build.
@@ -130,3 +200,4 @@ services:
 volumes:
   redis_data:
   ollama_data:
+  watchdog_data:

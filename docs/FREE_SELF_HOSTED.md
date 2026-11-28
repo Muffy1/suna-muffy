@@ -96,6 +96,51 @@ JSON schema. In the UI, add it to an agent as a custom MCP server (HTTP) at
 `http://host.docker.internal:8765/mcp`. Servers that only speak stdio need
 an HTTP bridge in front of them.
 
+## Research and deployment toolkits
+
+Two MCP servers start with `docker compose up` and cost nothing to run.
+
+**Research tools** (`research-mcp`, `http://research-mcp:8766/mcp`) use keyless public APIs:
+- `arxiv_search`
+- `openalex_search`, and `openalex_work` for citations and references
+- `crossref_doi`, to verify citations
+- `wikipedia_summary`
+- `web_search`, through your SearXNG
+- `fetch_page`, which refuses internal addresses
+
+**Deploy tools** (`deploy-mcp`, `http://deploy-mcp:8767/mcp`) let an agent build things:
+- `scaffold_mcp_server` generates a runnable MCP server from a tool spec, so agents can build new tools for agents;
+- `scaffold_service` generates a FastAPI or static-site service;
+- `generate_compose` and `generate_ci_workflow` generate Compose files and GitHub Actions workflows;
+- `validate_compose` catches missing images, inline secrets, `:latest` tags, missing restart policies and healthchecks, and ports open on all interfaces.
+
+### Ready-made agents
+
+`backend/agent_templates/` has two agents you can import from the UI's agent import screen:
+
+- **`research_assistant.json`:** searches, reads, verifies every citation through Crossref or OpenAlex, and writes a cited answer with a limitations note.
+- **`deployment_engineer.json`:** scaffolds, validates, runs and proves a service or MCP server in the sandbox before reporting it done. It needs a sandbox.
+
+During import, the app asks for each MCP server's URL. Use the compose URLs above, or `http://host.docker.internal:8766/mcp` and `:8767/mcp` when running the servers on the host (`make research-mcp`, `make deploy-mcp`).
+
+## Self-healing watchdog
+
+```
+docker compose --profile selfheal up -d                 # every 5 minutes, in docker
+cd backend && make watchdog ARGS="--once"               # one cycle, e.g. from cron
+```
+
+Each cycle runs the doctor checks. When a check fails, the watchdog applies a known fix and re-checks:
+- if the Ollama chat model or embedding model is missing, it pulls it;
+- `--fix "api=docker compose restart backend"` adds your own fix for a check.
+
+The watchdog keeps a state file and learns from it:
+- fixes that worked before are tried first;
+- a fix that fails 3 times in a row is put on hold for 6 hours, and you get an alert to fix it by hand;
+- you get one alert when a check starts failing and one when it recovers.
+
+Alerts go to `WATCHDOG_ALERT_WEBHOOK` (ntfy.sh, Discord or Slack, all free) and/or `WATCHDOG_ALERT_EMAIL`. The watchdog never changes code by itself.
+
 ## Without a sandbox
 
 The backend starts without a sandbox. The agent can still chat, search and
