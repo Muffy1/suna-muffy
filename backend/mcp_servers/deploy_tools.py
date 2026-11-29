@@ -27,6 +27,36 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 MCP_SDK_VERSION = "1.9.4"   # the version this backend runs; generated servers pin it
+
+# The full runtime closure of mcp==1.9.4 at the versions backend/uv.lock pins,
+# which the backend runs and tests. Pinning mcp alone is not enough: a fresh
+# install then resolves Pydantic 2.14, and mcp 1.9.4 fails at import
+# ("cannot import name 'eval_type_backport'"). Markers come from uv.lock.
+# tests/core/test_toolkit.py checks this list still matches the lockfile.
+MCP_RUNTIME_PINS = [
+    f"mcp=={MCP_SDK_VERSION}",
+    "annotated-types==0.7.0",
+    "anyio==4.10.0",
+    "certifi==2025.11.12",
+    "click==8.1.7",
+    "colorama==0.4.6; sys_platform == 'win32'",
+    "h11==0.16.0",
+    "httpcore==1.0.9",
+    "httpx==0.28.1",
+    "httpx-sse==0.4.1",
+    "idna==3.10",
+    "pydantic==2.11.7",
+    "pydantic-core==2.33.2",
+    "pydantic-settings==2.10.1",
+    "python-dotenv==1.0.1",
+    "python-multipart==0.0.20",
+    "sniffio==1.3.1",
+    "sse-starlette==3.0.2",
+    "starlette==0.46.2",
+    "typing-extensions==4.15.0",
+    "typing-inspection==0.4.1",
+    "uvicorn==0.27.1; sys_platform != 'emscripten'",
+]
 PY_TYPES = {"str": "str", "string": "str", "int": "int", "integer": "int", "float": "float",
             "number": "float", "bool": "bool", "boolean": "bool", "list": "list", "array": "list",
             "dict": "dict", "object": "dict"}
@@ -128,7 +158,10 @@ def scaffold_mcp_server_impl(name: str, tools: List[Dict[str, Any]], port: int =
         Check it from the Kortix backend:
         `uv run python scripts/doctor.py --only mcp --mcp-url http://localhost:{port}/mcp`
         ''')
-    return {"server.py": server, "requirements.txt": f"mcp=={MCP_SDK_VERSION}\n",
+    requirements = ("# Pinned to the versions the Kortix backend runs and tests (backend/uv.lock).\n"
+                    "# Keep them together: mcp alone resolves a Pydantic it can't import.\n"
+                    + "\n".join(MCP_RUNTIME_PINS) + "\n")
+    return {"server.py": server, "requirements.txt": requirements,
             "Dockerfile": dockerfile, "README.md": readme}
 
 

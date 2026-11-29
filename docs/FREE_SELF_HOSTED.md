@@ -85,29 +85,40 @@ The doctor's "tool calling" check catches this.
 cd backend && make smoke                                   # fresh project, removed afterwards
 uv run python scripts/smoke.py --keep                      # leave it running; prints the cleanup command
 uv run python scripts/smoke.py --no-up --project <name>    # read-only check of an existing stack
+uv run python scripts/smoke.py --json > smoke.json         # one JSON document; human report on stderr
 ```
 
-By default every run creates a fresh project named
-`kortix-smoke-<time>-<id>` and removes only what it created: its containers,
-networks and labelled volumes, plus the anonymous volumes its containers
-created. It also cleans up after a partial `docker compose up` failure.
+**Ownership.** Each run takes an exclusive claim on its project name. The
+claim is a Docker network named `kortix-smoke-claim-<project>`, so two runs
+with the same `--project` can't both manage it. The default project is fresh
+for every run.
 
-It refuses, without changing anything:
+It refuses, changing nothing:
 - a project that already has containers, networks or volumes;
-- a project with a volume named `<project>_*`;
+- a volume named `<project>_*`;
 - a run when the stack's host ports are already in use.
 
-`--no-up` never starts, stops, pulls or removes anything. It inspects the
-named project and probes its services, using only models that are already
-installed.
+Cleanup removes the exact containers, networks and volumes that existed right
+after this run's `up`, including after a partial `up`. It also removes
+anonymous volumes those containers created after the claim. It removes
+nothing, and reports FAIL, if:
+- anything else appeared in the project;
+- the claim was lost;
+- an anonymous volume predates the claim or is shared with another container.
 
-It checks:
-- **readiness:** an app-level probe of each service, with no restarts over 8 seconds;
-- **search:** one SearXNG search through the research MCP. Zero upstream hits is reported as reachability only;
-- **inference:** one Ollama generation with a local model. It never pulls one;
-- **deploy builder:** a generated server is started and called; this is a scaffold round trip.
+A crashed run leaves its claim network behind. Remove it with
+`docker network rm kortix-smoke-claim-<project>` once no run is active.
 
-Exit codes: `0` pass, `1` fail, `2` blocked.
+**`--no-up`** never claims, starts, stops, pulls or removes anything.
+
+**Checks**, each reporting how far it got:
+- **compose readiness:** the same container is running, healthy, unrestarted, and answers an app-level probe after 8 seconds. Later checks use only that verified port; anything not verified is BLOCKED, and no localhost port is contacted.
+- **SearXNG:** reachable, then a valid response, then a usable result. PASS needs a hit with an absolute public http(s) URL. Zero hits is reported as reachability only.
+- **Ollama:** reachable, then a completed generation, then served locally (it must appear in `/api/ps`), then the instruction followed (it replies OK). It uses a bounded, non-thinking request: `num_predict` 32, `think` false, temperature 0. If the server rejects `think`, it retries once without it. Cloud models never count, and nothing is pulled.
+- **deploy builder:** a scaffold round trip.
+
+Exit codes: `0` pass, `1` fail, `2` blocked. Docker command timeouts are
+reported as FAIL results, not crashes.
 
 ## Adding your own tools with MCP
 

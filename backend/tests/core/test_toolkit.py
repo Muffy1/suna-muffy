@@ -133,7 +133,8 @@ def test_scaffold_mcp_server_generates_valid_code():
     assert set(files) == {"server.py", "requirements.txt", "Dockerfile", "README.md"}
     compile(files["server.py"], "server.py", "exec")  # syntactically valid Python
     assert "def lookup_order(order_id: str, verbose: bool) -> dict:" in files["server.py"]
-    assert files["requirements.txt"] == f"mcp=={dt.MCP_SDK_VERSION}\n"
+    reqs = [l for l in files["requirements.txt"].splitlines() if l and not l.startswith("#")]
+    assert reqs == dt.MCP_RUNTIME_PINS and reqs[0] == f"mcp=={dt.MCP_SDK_VERSION}"
     assert "USER app" in files["Dockerfile"] and "HEALTHCHECK" in files["Dockerfile"]
 
 
@@ -317,3 +318,85 @@ def test_scaffold_mcp_server_multiline_description_round_trip(desc):
     payload = json.loads(result[0].text)
     assert payload["tool"] == "get_order"
     assert payload["received"] == {"order_id": "WO-42"}  # echo: a scaffold round trip only
+
+
+# Regression: requirements.txt used to pin only mcp==1.9.4. A fresh install then
+# resolved Pydantic 2.14 and `from mcp.server.fastmcp import FastMCP` failed
+# (cannot import name 'eval_type_backport'). The generated file must pin mcp's
+# whole runtime closure at the versions backend/uv.lock proves compatible.
+def _lock_closure(root="mcp"):
+    import tomllib
+    lock = tomllib.loads((BACKEND / "uv.lock").read_text())
+    pkgs = {p["name"]: p for p in lock["package"]}
+    versions, markers, stack = {}, {}, [(root, None)]
+    while stack:
+        name, marker = stack.pop()
+        markers.setdefault(name, set()).add(marker)
+        if name in versions:
+            continue
+        versions[name] = pkgs[name]["version"]
+        stack.extend((d["name"], d.get("marker")) for d in pkgs[name].get("dependencies", []))
+    pins = set()
+    for name, version in versions.items():
+        ms = markers[name]
+        pins.add(f"{name}=={version}" if None in ms else f"{name}=={version}; {' or '.join(sorted(ms))}")
+    return pins
+
+
+def test_generated_mcp_pins_match_backend_lockfile():
+    assert set(dt.MCP_RUNTIME_PINS) == _lock_closure()
+    assert "pydantic==2.11.7" in dt.MCP_RUNTIME_PINS
+
+
+@pytest.mark.slow
+def test_generated_server_installs_and_runs_in_fresh_venv(tmp_path):
+    """The documented fresh install (pip install -r requirements.txt in a new
+    Python 3.11 venv, nothing else) must start the server and serve the tool."""
+    import shutil
+    import socket
+    import subprocess
+    import time
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("uv is needed to create a clean Python 3.11 venv")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    files = dt.scaffold_mcp_server_impl("orders", [{"name": "get_order", "description": "Return a work order.\nInclude its scheduled date.",
+                                                     "params": {"order_id": "str"}}], port=port)
+    for name, content in files.items():
+        (tmp_path / name).write_text(content)
+    venv = tmp_path / "venv"
+    subprocess.run([uv, "venv", "-q", "--seed", "-p", "3.11", str(venv)], check=True)
+    py = venv / "bin" / "python"
+    subprocess.run([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r",
+                    str(tmp_path / "requirements.txt")], check=True, timeout=600)
+    installed = subprocess.run([str(py), "-c", "import importlib.metadata as m; print(m.version('pydantic'))"],
+                               capture_output=True, text=True, check=True).stdout.strip()
+    assert installed == "2.11.7"
+    proc = subprocess.Popen([str(py), str(tmp_path / "server.py")], env={"PATH": "/usr/bin:/bin", "MCP_HOST": "127.0.0.1"},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.time() + 30
+        while time.time() < deadline and proc.poll() is None:
+            try:
+                socket.create_connection(("127.0.0.1", port), 1).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+        assert proc.poll() is None, proc.communicate(timeout=5)[1][-500:]
+
+        async def call():
+            from mcp import ClientSession
+            from mcp.client.streamable_http import streamablehttp_client
+            async with streamablehttp_client(f"http://127.0.0.1:{port}/mcp") as (r, w, _):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    tools = {t.name: t for t in (await session.list_tools()).tools}
+                    return tools, await session.call_tool("get_order", {"order_id": "WO-42"})
+        tools, res = asyncio.run(call())
+        assert tools["get_order"].description == "Return a work order.\nInclude its scheduled date."
+        assert json.loads(res.content[0].text)["received"] == {"order_id": "WO-42"}   # scaffold round trip
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
