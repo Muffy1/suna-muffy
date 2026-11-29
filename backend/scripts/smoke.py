@@ -121,6 +121,10 @@ class DockerTimeout(DockerError):
     pass
 
 
+class MalformedData(ValueError):
+    """Docker returned data in an unexpected shape; retrying won't help."""
+
+
 Runner = Callable[[List[str], int], subprocess.CompletedProcess]
 
 
@@ -243,6 +247,7 @@ class ManagedProject:
         self.claim_time: Optional[datetime] = None
         self.touched = False   # set just before the first command that creates resources
         self.owned: Optional[dict] = None
+        self.baseline_volumes: Set[str] = set()   # every volume name seen in preflight
 
     def _claim(self):
         try:
@@ -256,7 +261,8 @@ class ManagedProject:
 
     def preflight(self):
         res = self.docker.resources(self.project)
-        named = {v for v in self.docker.all_volumes() if v.startswith(f"{self.project}_")}
+        self.baseline_volumes = self.docker.all_volumes()
+        named = {v for v in self.baseline_volumes if v.startswith(f"{self.project}_")}
         if any(res.values()) or named:
             counts = ", ".join(f"{len(v)} {k}" for k, v in res.items() if v)
             extra = f"; volumes named {self.project}_*: {', '.join(sorted(named))}" if named else ""
@@ -292,8 +298,13 @@ class ManagedProject:
             if ANON_LABEL not in (info.get("Labels") or {}):
                 doubtful.append(f"{name} (external named volume)")
                 continue
-            created = parse_time(info.get("CreatedAt", ""))
             users = self.docker.volume_users(name)
+            if name in self.baseline_volumes:
+                # Existed before this run (also catches one created in the same
+                # second as the claim, which a timestamp check can't tell apart).
+                doubtful.append(f"{name} (anonymous, already present before this run)")
+                continue
+            created = parse_time(info.get("CreatedAt", ""))
             if created < self.claim_time.replace(microsecond=0):
                 doubtful.append(f"{name} (anonymous, created {created.isoformat()} before this run's claim)")
             elif not users <= res["containers"]:
@@ -326,11 +337,13 @@ class ManagedProject:
                 why = "; ".join([*(f"{len(v)} {k} not created by this run" for k, v in extra.items()),
                                  *self.owned["doubtful"]])
                 return FAIL, f"ownership of {self.project} is uncertain ({why}); removed nothing. Inspect with: {inspect_cmd}"
-            for kind in ("containers", "networks", "volumes"):
+            for kind in ("containers", "networks"):
                 self.docker.remove(kind, self.owned[kind] & current[kind])
-            self.docker.remove("volumes", self.owned["anon"] & self.docker.all_volumes())
+            # Never a volume that existed before this run, whatever else says otherwise.
+            self.docker.remove("volumes", (self.owned["volumes"] & current["volumes"]) - self.baseline_volumes)
+            self.docker.remove("volumes", (self.owned["anon"] & self.docker.all_volumes()) - self.baseline_volumes)
             after = self.docker.resources(self.project)
-            leaked = self.owned["anon"] & self.docker.all_volumes()
+            leaked = (self.owned["anon"] & self.docker.all_volumes()) - self.baseline_volumes
             if any(after.values()) or leaked:
                 return FAIL, f"left behind in {self.project}: {after}, anonymous volumes {sorted(leaked)}; remove with: {down_cmd}"
             counts = ", ".join(f"{len(self.owned[k])} {k}" for k in ("containers", "networks", "volumes"))
@@ -381,10 +394,10 @@ def wait_for(fn, timeout: float, step: float = 1.0):
             last = fn()
             if last:
                 return last
-        except DockerTimeout:
+        except (DockerTimeout, MalformedData):
             raise
         except Exception:
-            pass   # keep polling until the deadline
+            pass   # keep polling until the deadline (transient probe/connection errors)
         time.sleep(step)
     return None
 
@@ -401,8 +414,19 @@ def probe(svc: str, port: int) -> bool:
 
 
 def host_port(state: dict, svc: str) -> Optional[int]:
-    binds = ((state.get("NetworkSettings") or {}).get("Ports") or {}).get(f"{CONTAINER_PORTS[svc]}/tcp") or []
-    return int(binds[0]["HostPort"]) if binds else None
+    try:
+        binds = ((state.get("NetworkSettings") or {}).get("Ports") or {}).get(f"{CONTAINER_PORTS[svc]}/tcp") or []
+        return int(binds[0]["HostPort"]) if binds else None
+    except (AttributeError, TypeError, KeyError, IndexError, ValueError) as e:
+        raise MalformedData(f"unreadable published port for {svc}: {type(e).__name__}: {e}") from None
+
+
+def container_state(st: dict) -> Tuple[str, Optional[str], int]:
+    """(status, health, restarts) from docker inspect, or MalformedData."""
+    try:
+        return st["State"]["Status"], (st["State"].get("Health") or {}).get("Status"), int(st["RestartCount"])
+    except (AttributeError, TypeError, KeyError, ValueError) as e:
+        raise MalformedData(f"unreadable container state: {type(e).__name__}: {e}") from None
 
 
 @contextmanager
@@ -451,49 +475,65 @@ def check_compose(docker: Docker, project: str, services: List[str]) -> Dict[str
     running, unrestarted, healthy and answering the app probe after the window."""
     verified: Dict[str, int] = {}
     for svc in services:
-        def ready():
-            cid = docker.container_for(project, svc)
-            st = docker.inspect(cid) if cid else None
-            port = host_port(st, svc) if st else None
-            health = (st["State"].get("Health") or {}).get("Status") if st else None
-            if st and port and st["State"]["Status"] == "running" and health in (None, "healthy") and probe(svc, port):
-                return st, port
-            return None
-        first = wait_for(ready, 90)
-        if first:
-            st0, port0 = first
-            time.sleep(STABLE_SECONDS)   # catch crash loops that look fine on first contact
-            cid = docker.container_for(project, svc)
-            st = docker.inspect(cid) if cid else None
+        try:
+            port = _check_one_service(docker, project, svc)
+        except DockerTimeout:
+            raise
+        except Exception as e:   # malformed inspect data etc.: this service fails, the rest still run
+            record(f"compose:{svc}", FAIL, f"unexpected or malformed docker data: {type(e).__name__}: {str(e)[:150]}")
+            continue
+        if port:
+            verified[svc] = port
+    return verified
+
+
+def _check_one_service(docker: Docker, project: str, svc: str) -> Optional[int]:
+    def ready():
+        cid = docker.container_for(project, svc)
+        st = docker.inspect(cid) if cid else None
+        port = host_port(st, svc) if st else None
+        status, health, _ = container_state(st) if st else (None, None, 0)
+        if st and port and status == "running" and health in (None, "healthy") and probe(svc, port):
+            return st, port
+        return None
+    first = wait_for(ready, 90)
+    if first:
+        st0, port0 = first
+        time.sleep(STABLE_SECONDS)   # catch crash loops that look fine on first contact
+        cid = docker.container_for(project, svc)
+        st = docker.inspect(cid) if cid else None
+        same = bool(st) and st["Id"] == st0["Id"] and host_port(st, svc) == port0
+        # Only probe again if it is still the same container on the same port,
+        # so a replacement listener is never contacted.
+        answering = False
+        if same:
             try:
                 answering = probe(svc, port0)
             except Exception:
                 answering = False
-            health = (st["State"].get("Health") or {}).get("Status") if st else None
-            same = bool(st) and st["Id"] == st0["Id"] and host_port(st, svc) == port0
-            if same and st["RestartCount"] == st0["RestartCount"] and st["State"]["Status"] == "running" \
-                    and health in (None, "healthy") and answering:
-                verified[svc] = port0
-                record(f"compose:{svc}", PASS, f"container {st['Id'][:12]} running, health={health or 'n/a'}, "
-                                               f"restarts={st['RestartCount']}, app probe ok on :{port0}, stable {STABLE_SECONDS}s")
-                continue
-            if not same:
-                record(f"compose:{svc}", FAIL, f"container or published port changed during the {STABLE_SECONDS}s window "
-                                               f"({st0['Id'][:12]}:{port0} -> {(st or {}).get('Id', 'none')[:12]}:"
-                                               f"{host_port(st, svc) if st else None})")
-                continue
-        cid = docker.container_for(project, svc)
-        if not cid:
-            record(f"compose:{svc}", FAIL, f"no single {svc} container in project {project}")
-            continue
-        st = docker.inspect(cid)
-        if not host_port(st, svc):
-            record(f"compose:{svc}", FAIL, f"container port {CONTAINER_PORTS[svc]} is not published to the host")
-            continue
-        record(f"compose:{svc}", FAIL, f"state={st['State']['Status']} restarts={st['RestartCount']} "
-                                       f"health={(st['State'].get('Health') or {}).get('Status')}; "
-                                       f"log: {docker.logs_tail(cid)[:150]}")
-    return verified
+        health = (st["State"].get("Health") or {}).get("Status") if st else None
+        if same and st["RestartCount"] == st0["RestartCount"] and st["State"]["Status"] == "running" \
+                and health in (None, "healthy") and answering:
+            record(f"compose:{svc}", PASS, f"container {st['Id'][:12]} running, health={health or 'n/a'}, "
+                                           f"restarts={st['RestartCount']}, app probe ok on :{port0}, stable {STABLE_SECONDS}s")
+            return port0
+        if not same:
+            record(f"compose:{svc}", FAIL, f"container or published port changed during the {STABLE_SECONDS}s window "
+                                           f"({st0['Id'][:12]}:{port0} -> {(st or {}).get('Id', 'none')[:12]}:"
+                                           f"{host_port(st, svc) if st else None}); not probed again")
+            return None
+    cid = docker.container_for(project, svc)
+    if not cid:
+        record(f"compose:{svc}", FAIL, f"no single {svc} container in project {project}")
+        return None
+    st = docker.inspect(cid)
+    if not host_port(st, svc):
+        record(f"compose:{svc}", FAIL, f"container port {CONTAINER_PORTS[svc]} is not published to the host")
+        return None
+    record(f"compose:{svc}", FAIL, f"state={st['State']['Status']} restarts={st['RestartCount']} "
+                                   f"health={(st['State'].get('Health') or {}).get('Status')}; "
+                                   f"log: {docker.logs_tail(cid)[:150]}")
+    return None
 
 
 def usable_url(url) -> bool:
@@ -596,10 +636,12 @@ def check_ollama(ollama_url: str, wanted: Optional[str]):
     took = time.time() - t
     reply = out.get("response") if isinstance(out, dict) else None
     completed = isinstance(reply, str) and out.get("done") is True and int(out.get("eval_count") or 0) > 0 \
-        and out.get("model", model) == model
+        and out.get("model") == model
     if not completed:
+        got = out.get("model") if isinstance(out, dict) else None
         return record("ollama inference", FAIL, f"reachable: yes; completed generation: no "
-                                                f"(done={out.get('done')!r}, eval_count={out.get('eval_count')!r})")
+                                                f"(done={out.get('done')!r}, eval_count={out.get('eval_count')!r}, "
+                                                f"model={got!r}, expected {model!r})")
     try:
         loaded = {m.get("name"): m for m in http_json(f"{ollama_url}/api/ps", timeout=10).get("models", [])}
     except Exception as e:
@@ -662,8 +704,18 @@ def run_checks(docker: Docker, project: str, services: List[str], args):
         elif svc not in verified:
             record(check, BLOCKED, f"compose:{svc} was not verified ready, so no localhost port was contacted")
         else:
-            fn(f"http://127.0.0.1:{verified[svc]}", arg)
-    check_deploy_builder()
+            _guarded(check, fn, f"http://127.0.0.1:{verified[svc]}", arg)
+    _guarded("deploy builder", check_deploy_builder)
+
+
+def _guarded(check: str, fn, *args):
+    """Run one check; malformed or unexpected data fails that check only."""
+    try:
+        fn(*args)
+    except DockerTimeout:
+        raise
+    except Exception as e:
+        record(check, FAIL, f"unexpected or malformed response: {type(e).__name__}: {str(e)[:150]}")
 
 
 # -------------------------------------------------------------------- main ---

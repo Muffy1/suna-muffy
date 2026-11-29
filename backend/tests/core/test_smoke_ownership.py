@@ -595,3 +595,105 @@ def test_http_json_keeps_server_error_body():
         smoke.http_json(f"http://127.0.0.1:{srv.server_address[1]}/api/generate", {"x": 1})
     assert e.value.status == 500 and "more system memory" in e.value.body
     srv.server_close()
+
+
+# --------------------------------------------- final review boundaries ---
+
+def test_anonymous_volume_from_same_second_as_claim_is_never_removed():
+    fake = FakeDocker()
+    same_second = (fake.clock + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")   # the claim's tick
+    fake.add_volume("same-second-anon", anonymous=True, created=same_second)   # the claim gets this second too
+    def inherit(f, project):
+        f.containers[f"{project}-redis"]["mounts"].append("same-second-anon")
+    fake.on_up = inherit
+    m = smoke.ManagedProject(smoke.Docker(fake), "tie", ["redis"])
+    m.start()
+    assert smoke.parse_time(same_second) == m.claim_time.replace(microsecond=0)   # a timestamp can't tell them apart
+    status, evidence = m.cleanup()
+    assert status == "FAIL" and "already present before this run" in evidence and "removed nothing" in evidence
+    assert "same-second-anon" in fake.volumes
+
+
+def test_cleanup_never_deletes_a_baseline_volume_even_if_owned_says_so():
+    fake = FakeDocker()
+    m = smoke.ManagedProject(smoke.Docker(fake), "base", ["redis"])
+    m.start()
+    fake.add_volume("pre-existing")             # pretend snapshot logic went wrong
+    m.baseline_volumes.add("pre-existing")
+    m.owned["anon"].add("pre-existing")
+    status, _ = m.cleanup()
+    assert status == "PASS" and "pre-existing" in fake.volumes
+
+
+class CountingFlip(FlipDocker):
+    pass
+
+
+@pytest.mark.parametrize("second_id,port2", [("c2", "18888"), ("c1", "19999")])
+def test_identity_change_is_detected_before_any_second_probe(monkeypatch, second_id, port2):
+    smoke.results.clear()
+    monkeypatch.setattr(smoke, "STABLE_SECONDS", 0)
+    probes = []
+    monkeypatch.setattr(smoke, "probe", lambda svc, port: probes.append(port) or True)
+    d = FlipDocker(second_id=second_id)
+    real_inspect = d.inspect
+    def inspect(cid):
+        st = real_inspect(cid)
+        if d.calls > 1:
+            st["NetworkSettings"]["Ports"]["8080/tcp"][0]["HostPort"] = port2
+        return st
+    d.inspect = inspect
+    assert smoke.check_compose(d, "p", ["searxng"]) == {}
+    assert probes == [18888]                          # the replacement was never contacted
+    assert "not probed again" in smoke.results[-1]["evidence"]
+
+
+def test_generate_response_must_name_the_model(monkeypatch):
+    missing = {k: v for k, v in DONE.items() if k != "model"}
+    r = fake_ollama(monkeypatch, [LOCAL], missing, LOADED)
+    assert r["status"] == "FAIL" and "completed generation: no" in r["evidence"] and "model=None" in r["evidence"]
+    r = fake_ollama(monkeypatch, [LOCAL], {**DONE, "model": "llama3.1:8b"}, LOADED)
+    assert r["status"] == "FAIL" and "expected 'qwen2.5:0.5b'" in r["evidence"]
+
+
+def test_malformed_fields_fail_one_check_and_the_rest_still_run(monkeypatch):
+    smoke.results.clear()
+    ran = []
+    monkeypatch.setattr(smoke, "check_compose", lambda d, p, s: {"searxng": 18888, "ollama": 11434})
+    monkeypatch.setattr(smoke, "check_searxng", lambda url, q: (_ for _ in ()).throw(KeyError("url")))
+    def http(url, data=None, timeout=30):
+        if url.endswith("/api/tags"):
+            return {"models": [LOCAL]}
+        return {**DONE, "eval_count": "lots"}       # not a number
+    monkeypatch.setattr(smoke, "http_json", http)
+    monkeypatch.setattr(smoke, "check_deploy_builder", lambda: ran.append("deploy"))
+    REAL_RUN_CHECKS(None, "p", ["searxng", "ollama"], SimpleNamespace(query="q", model=None))
+    st = by_check()
+    assert st["searxng search"]["status"] == "FAIL" and "malformed" in st["searxng search"]["evidence"]
+    assert st["ollama inference"]["status"] == "FAIL" and "ValueError" in st["ollama inference"]["evidence"]
+    assert ran == ["deploy"]
+
+
+def test_malformed_search_fields_are_a_failure_not_a_crash(monkeypatch):
+    for payload in ({"results": [{"url": {"href": "https://x.org"}}]}, {"results": [{"url": 42}]},
+                    {"results": None}, []):
+        r = fake_search(monkeypatch, payload)
+        assert r["status"] == "FAIL", payload
+
+
+def test_malformed_inspect_data_fails_that_service_only(monkeypatch):
+    smoke.results.clear()
+    monkeypatch.setattr(smoke, "STABLE_SECONDS", 0)
+    monkeypatch.setattr(smoke, "probe", lambda svc, port: True)
+
+    class Bad(FlipDocker):
+        def inspect(self, cid):
+            return {"Id": cid, "RestartCount": 0, "State": {"Status": "running"},
+                    "NetworkSettings": {"Ports": {"6379/tcp": [{"HostPort": "not-a-port"}],
+                                                  "8080/tcp": [{"HostPort": "18888"}]}}}
+        def container_for(self, project, svc):
+            return f"{svc}-id"
+    ports = smoke.check_compose(Bad(), "p", ["redis", "searxng"])
+    st = by_check()
+    assert st["compose:redis"]["status"] == "FAIL" and "malformed" in st["compose:redis"]["evidence"]
+    assert st["compose:searxng"]["status"] == "PASS" and ports == {"searxng": 18888}
