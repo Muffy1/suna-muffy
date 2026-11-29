@@ -675,7 +675,7 @@ def check_deploy_builder():
             for name, content in files.items():
                 Path(work, name).write_text(content)
             proc = subprocess.Popen([sys.executable, str(Path(work, "server.py"))],
-                                    env={**os.environ, "MCP_HOST": "127.0.0.1"},
+                                    env={**os.environ, "MCP_HOST": "127.0.0.1", "MCP_PORT": str(gen_port)},
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
             try:
                 if not wait_for(lambda: port_open(gen_port) or proc.poll() is not None, 30, 0.5) or proc.poll() is not None:

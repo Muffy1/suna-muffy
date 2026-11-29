@@ -400,3 +400,15 @@ def test_generated_server_installs_and_runs_in_fresh_venv(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_deploy_smoke_overrides_inherited_mcp_port(monkeypatch):
+    import smoke
+
+    monkeypatch.setenv("MCP_PORT", "not-a-port")
+    monkeypatch.setattr(smoke, "results", [])
+    smoke.check_deploy_builder()
+    assert len(smoke.results) == 1
+    result = smoke.results[0]
+    assert result["check"] == "deploy builder"
+    assert result["status"] == smoke.PASS, result["evidence"]
