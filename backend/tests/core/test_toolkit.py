@@ -291,3 +291,29 @@ async def test_command_fix_reports_failures():
     assert (await wd.command_fix("true")()) == "ran `true`"
     with pytest.raises(RuntimeError, match="exited 1"):
         await wd.command_fix("false")()
+
+
+# Regression: a multi-line tool description produced server.py with
+# IndentationError (textwrap.dedent over interpolated text). The generated
+# source must compile, keep the description exactly, and serve a callable tool.
+@pytest.mark.parametrize("desc", [
+    "Return a work order.\nInclude its scheduled date.",
+    'Quotes """ and \'\'\' and a \\ backslash.\n  Indented second line.',
+])
+def test_scaffold_mcp_server_multiline_description_round_trip(desc):
+    files = dt.scaffold_mcp_server_impl(
+        "orders", [{"name": "get_order", "description": desc, "params": {"order_id": "str"}}])
+    code = compile(files["server.py"], "server.py", "exec")
+    ns = {"__name__": "generated_server"}  # not __main__: don't start the HTTP server
+    exec(code, ns)
+    server = ns["mcp"]
+
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert set(tools) == {"get_order"}
+    assert tools["get_order"].description == desc  # preserved exactly
+    assert tools["get_order"].inputSchema["properties"]["order_id"]["type"] == "string"
+
+    result = asyncio.run(server.call_tool("get_order", {"order_id": "WO-42"}))
+    payload = json.loads(result[0].text)
+    assert payload["tool"] == "get_order"
+    assert payload["received"] == {"order_id": "WO-42"}  # echo: a scaffold round trip only

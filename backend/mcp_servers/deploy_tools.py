@@ -60,7 +60,7 @@ def scaffold_mcp_server_impl(name: str, tools: List[Dict[str, Any]], port: int =
     funcs = []
     for t in tools:
         fname = _ident(t.get("name", ""), "tool name")
-        desc = (t.get("description") or f"{fname} tool").replace('"""', "'''").strip()
+        desc = (t.get("description") or f"{fname} tool").strip()
         params = t.get("params") or {}
         args = []
         for pname, ptype in params.items():
@@ -70,13 +70,21 @@ def scaffold_mcp_server_impl(name: str, tools: List[Dict[str, Any]], port: int =
                 raise SpecError(f"parameter {pname!r} has type {ptype!r}; use one of {sorted(set(PY_TYPES))}")
             args.append(f"{pname}: {py}")
         echo = ", ".join(f'"{p}": {p}' for p in params)
-        funcs.append(textwrap.dedent(f'''
-            @mcp.tool()
-            def {fname}({", ".join(args)}) -> dict:
-                """{desc}"""
-                # TODO: replace this placeholder with the real implementation.
-                return {{"tool": "{fname}", "received": {{{echo}}}, "status": "not implemented yet"}}
-        '''))
+        # Emit lines at a fixed indent instead of a textwrap.dedent template:
+        # a multi-line description interpolated into that template had
+        # unindented continuation lines, so dedent stripped nothing and the
+        # generated server failed with IndentationError. repr() keeps the
+        # description exact (newlines, quotes, backslashes) as the docstring.
+        funcs.append("\n".join([
+            "",
+            "",
+            "@mcp.tool()",
+            f"def {fname}({', '.join(args)}) -> dict:",
+            f"    {desc!r}",
+            "    # TODO: replace this placeholder with the real implementation.",
+            f'    return {{"tool": "{fname}", "received": {{{echo}}}, "status": "not implemented yet"}}',
+            "",
+        ]))
     server = textwrap.dedent(f'''\
         """MCP server "{slug}" (scaffolded by Kortix deploy tools).
 
