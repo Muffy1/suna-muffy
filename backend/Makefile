@@ -1,4 +1,4 @@
-.PHONY: verify check lint test-imports lint-fix doctor stress mcp-example research-mcp deploy-mcp watchdog
+.PHONY: verify check lint test-imports lint-fix doctor stress mcp-example research-mcp deploy-mcp watchdog smoke
 
 verify:
 	@echo "Running build verification..."
@@ -44,3 +44,9 @@ deploy-mcp:
 #   make watchdog ARGS="--interval 300 --api-url http://localhost:8000 --alert-webhook https://ntfy.sh/your-topic"
 watchdog:
 	@uv run python scripts/watchdog.py $(ARGS)
+
+# Live smoke test on a Docker host: compose readiness, real SearXNG search via the
+# research MCP, local Ollama inference (model already on disk), deploy-builder
+# round trip. Exit 0 pass, 1 fail, 2 blocked.  make smoke ARGS="--keep --model qwen2.5:0.5b"
+smoke:
+	@uv run python scripts/smoke.py $(ARGS)
