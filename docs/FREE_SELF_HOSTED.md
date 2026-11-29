@@ -79,6 +79,36 @@ Ollama model whose prompt template declares tools (qwen2.5, llama3.1,
 mistral-nemo do). Other models fall back to a JSON mode that breaks agents.
 The doctor's "tool calling" check catches this.
 
+## Live smoke test (Docker host)
+
+```
+cd backend && make smoke                                   # fresh project, removed afterwards
+uv run python scripts/smoke.py --keep                      # leave it running; prints the cleanup command
+uv run python scripts/smoke.py --no-up --project <name>    # read-only check of an existing stack
+```
+
+By default every run creates a fresh project named
+`kortix-smoke-<time>-<id>` and removes only what it created: its containers,
+networks and labelled volumes, plus the anonymous volumes its containers
+created. It also cleans up after a partial `docker compose up` failure.
+
+It refuses, without changing anything:
+- a project that already has containers, networks or volumes;
+- a project with a volume named `<project>_*`;
+- a run when the stack's host ports are already in use.
+
+`--no-up` never starts, stops, pulls or removes anything. It inspects the
+named project and probes its services, using only models that are already
+installed.
+
+It checks:
+- **readiness:** an app-level probe of each service, with no restarts over 8 seconds;
+- **search:** one SearXNG search through the research MCP. Zero upstream hits is reported as reachability only;
+- **inference:** one Ollama generation with a local model. It never pulls one;
+- **deploy builder:** a generated server is started and called; this is a scaffold round trip.
+
+Exit codes: `0` pass, `1` fail, `2` blocked.
+
 ## Adding your own tools with MCP
 
 Agents can use any MCP server reachable by URL, over streamable HTTP or SSE.
