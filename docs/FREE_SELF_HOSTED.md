@@ -79,6 +79,47 @@ Ollama model whose prompt template declares tools (qwen2.5, llama3.1,
 mistral-nemo do). Other models fall back to a JSON mode that breaks agents.
 The doctor's "tool calling" check catches this.
 
+## Live smoke test (Docker host)
+
+```
+cd backend && make smoke                                   # fresh project, removed afterwards
+uv run python scripts/smoke.py --keep                      # leave it running; prints the cleanup command
+uv run python scripts/smoke.py --no-up --project <name>    # read-only check of an existing stack
+uv run python scripts/smoke.py --json > smoke.json         # one JSON document; human report on stderr
+```
+
+**Ownership.** Each run takes an exclusive claim on its project name. The
+claim is a Docker network named `kortix-smoke-claim-<project>`, so two runs
+with the same `--project` can't both manage it. The default project is fresh
+for every run.
+
+It refuses, changing nothing:
+- a project that already has containers, networks or volumes;
+- a volume named `<project>_*`;
+- a run when the stack's host ports are already in use.
+
+Cleanup removes the exact containers, networks and volumes that existed right
+after this run's `up`, including after a partial `up`. It also removes
+anonymous volumes those containers created after the claim. It removes
+nothing, and reports FAIL, if:
+- anything else appeared in the project;
+- the claim was lost;
+- an anonymous volume predates the claim or is shared with another container.
+
+A crashed run leaves its claim network behind. Remove it with
+`docker network rm kortix-smoke-claim-<project>` once no run is active.
+
+**`--no-up`** never claims, starts, stops, pulls or removes anything.
+
+**Checks**, each reporting how far it got:
+- **compose readiness:** the same container is running, healthy, unrestarted, and answers an app-level probe after 8 seconds. Later checks use only that verified port; anything not verified is BLOCKED, and no localhost port is contacted.
+- **SearXNG:** reachable, then a valid response, then a usable result. PASS needs a hit with an absolute public http(s) URL. Zero hits is reported as reachability only.
+- **Ollama:** reachable, then a completed generation, then served locally (it must appear in `/api/ps`), then the instruction followed (it replies OK). It uses a bounded, non-thinking request: `num_predict` 32, `think` false, temperature 0. If the server rejects `think`, it retries once without it. Cloud models never count, and nothing is pulled.
+- **deploy builder:** a scaffold round trip.
+
+Exit codes: `0` pass, `1` fail, `2` blocked. Docker command timeouts are
+reported as FAIL results, not crashes.
+
 ## Adding your own tools with MCP
 
 Agents can use any MCP server reachable by URL, over streamable HTTP or SSE.

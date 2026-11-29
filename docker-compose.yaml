@@ -66,6 +66,10 @@ services:
     environment:
       - SEARXNG_BASE_URL=http://localhost:8888/
       - SEARXNG_SECRET=${SEARXNG_SECRET:-kortix-local-searxng-change-me}
+      # The image binds Granian to "::" (IPv6). On hosts with IPv6 disabled that
+      # crash-loops with "Address family not supported by protocol (os error 97)".
+      # Bind IPv4; the published port and the compose network are IPv4 anyway.
+      - GRANIAN_HOST=0.0.0.0
     restart: unless-stopped
 
   mailpit:
